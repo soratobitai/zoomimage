@@ -8,6 +8,10 @@ const photoSwipeOptions = {
     imageClickAction: 'close',
     loop: false,
 };
+// 画像のサイズ（URLの name）ごとの、長いほうの辺の上限（これより小さければ縮小されていない）
+const sizeLimits = { small: 680, medium: 1200, large: 2048 };
+// オリジナル画像の大きさがわかるまで待つ時間（過ぎたら、表示中の画像で開く）
+const originalSizeTimeoutMs = 3000;
 // ダウンロードに失敗したことをボタンで知らせる時間
 const downloadErrorMs = 3000;
 // 保存に使った一時URLを解放するまでの時間（すぐに解放すると、ブラウザによっては保存が始まる前に消えてしまう）
@@ -15,6 +19,8 @@ const revokeDelayMs = 60 * 1000;
 
 // 開いている拡大画面
 let pswp = null;
+// 拡大画面を開く準備中か（オリジナル画像の大きさを待っている間に、もう一度開かないため）
+let opening = false;
 
 // ビューアの画像をクリックしたら拡大画面を開く
 document.addEventListener('click', function (event) {
@@ -40,19 +46,23 @@ function isPostImageUrl(src) {
     }
 }
 
-function openPhotoSwipe(image) {
-    // すでに開いているとき、読み込み中の画像（サイズが取れない）のときは開かない
-    if (pswp || !image.naturalWidth) return;
+async function openPhotoSwipe(image) {
+    // すでに開いている・開く準備中のとき、読み込み中の画像（サイズが取れない）のときは開かない
+    if (pswp || opening || !image.naturalWidth) return;
 
-    pswp = new PhotoSwipe({
-        ...photoSwipeOptions,
-        // 新UIではsrcsetがあるため、実際に表示中の画像（currentSrc）を使う
-        dataSource: [{
-            src: image.currentSrc || image.src,
-            width: image.naturalWidth,
-            height: image.naturalHeight,
-        }],
-    });
+    opening = true;
+    const cursor = image.style.cursor;
+    image.style.cursor = 'progress';
+    try {
+        const slide = await slideData(image);
+        // 待っている間に X のビューアが閉じられていたら開かない
+        if (!image.isConnected) return;
+
+        pswp = new PhotoSwipe({ ...photoSwipeOptions, dataSource: [slide] });
+    } finally {
+        opening = false;
+        image.style.cursor = cursor;
+    }
     pswp.on('uiRegister', function () {
         pswp.ui.registerElement({
             name: 'download-button',
@@ -73,6 +83,71 @@ function openPhotoSwipe(image) {
     pswp.init();
 }
 
+// 拡大画面に出す画像
+// 新UIは画面の大きさに合わせて縮小した画像を表示している（srcset）ので、縮小されていればオリジナルを出す
+// オリジナルを読み込んでいる間は、表示中の画像を仮に出す（msrc）。オリジナルが取れなければ表示中の画像を出す
+async function slideData(image) {
+    const deadline = performance.now() + originalSizeTimeoutMs;
+    const src = image.currentSrc || image.src;
+    // srcset で選ばれた画像の naturalWidth は、表示の大きさに合わせて補正された値で、実際の画素数ではない
+    // そのため src だけで読み込み直して、実際の大きさを取る（表示中の画像なので、すぐに取れる）
+    const size = await imageSize(src, deadline) || { width: image.naturalWidth, height: image.naturalHeight };
+    const shown = { src, ...size };
+    if (!isDownscaled(shown)) return shown;
+
+    const url = new URL(src);
+    for (const format of originalFormats(url)) {
+        if (performance.now() > deadline) break;
+
+        const originalSrc = originalUrl(url, format);
+        const originalSize = await imageSize(originalSrc, deadline);
+        if (originalSize) return { src: originalSrc, ...originalSize, msrc: src };
+    }
+    return shown;
+}
+
+// 表示中の画像が、元の画像より縮小されているか
+// 長いほうの辺が、URL の name の上限に届いていれば縮小されているとみなす（上限がわからない name も同じ）
+function isDownscaled({ src, width, height }) {
+    const name = new URL(src).searchParams.get('name');
+    if (name === 'orig') return false;
+
+    const limit = sizeLimits[name] || Number((name || '').split('x')[0]);
+    return !limit || Math.max(width, height) >= limit;
+}
+
+// 画像の大きさを、読み込み終わる前（大きさがわかった時点）に取る。deadline までに取れなければ null
+function imageSize(src, deadline) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        const check = () => {
+            if (img.naturalWidth) {
+                resolve({ width: img.naturalWidth, height: img.naturalHeight });
+            } else if (img.complete) {
+                resolve(null);
+            } else if (performance.now() > deadline) {
+                // 使わない画像を裏で読み込み続けないよう、読み込みを止める
+                img.removeAttribute('src');
+                resolve(null);
+            } else {
+                requestAnimationFrame(check);
+            }
+        };
+        img.src = src;
+        check();
+    });
+}
+
+// オリジナル画像を試す形式の順
+// 表示用の形式（webp等）でオリジナルが取得できない場合に備え、jpg・pngも試す
+function originalFormats(url) {
+    return [...new Set([url.searchParams.get('format') || 'jpg', 'jpg', 'png'])];
+}
+
+function originalUrl(url, format) {
+    return `${url.origin}${url.pathname}?format=${format}&name=orig`;
+}
+
 // オリジナル画像を保存する
 // 取得中はボタンを押せないようにし（連打で何度も保存しないため）、失敗したらボタンで知らせる
 async function downloadOriginal(src, button) {
@@ -89,11 +164,10 @@ async function downloadOriginal(src, button) {
     }
 }
 
-// 表示用の形式（webp等）でオリジナルが取得できない場合に備え、jpg・pngも試す
 async function fetchOriginal(url) {
-    const formats = [...new Set([url.searchParams.get('format') || 'jpg', 'jpg', 'png'])];
+    const formats = originalFormats(url);
     for (const format of formats) {
-        const response = await fetch(`${url.origin}${url.pathname}?format=${format}&name=orig`);
+        const response = await fetch(originalUrl(url, format));
         if (response.ok) {
             return { blob: await response.blob(), format };
         }
