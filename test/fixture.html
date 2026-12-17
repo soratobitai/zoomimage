@@ -27,11 +27,14 @@
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') window.__escapes++; });
   window.__videoToggles = 0;
   // 拡張の保存領域（chrome.storage.local）の代わり。保存した中身をテストから見られるようにする
+  // __storageBroken を true にすると、拡張が更新されたあとの開いたままのタブのように、呼ぶとエラーになる
   window.__storage = {};
+  window.__storageBroken = false;
+  const checkStorage = () => { if (window.__storageBroken) throw new Error('Extension context invalidated.'); };
   (window.chrome ||= {}).storage = {
     local: {
-      get: (key, callback) => callback({ [key]: window.__storage[key] }),
-      set: (items, callback) => { Object.assign(window.__storage, JSON.parse(JSON.stringify(items))); if (callback) callback(); },
+      get: (key, callback) => { checkStorage(); callback({ [key]: window.__storage[key] }); },
+      set: (items, callback) => { checkStorage(); Object.assign(window.__storage, JSON.parse(JSON.stringify(items))); if (callback) callback(); },
     },
   };
 </script>
@@ -74,18 +77,25 @@
     （ブラウザ標準の操作ボタンは使っていない）。映像の上には button[aria-hidden=true] が重なっていて、クリックすると再生・一時停止する
     （2026-12 に開発者の環境で、ホイールの対象を調べて確かめた構造）
   -->
-  <!-- タイムラインの動画（投稿の中）。上の一部に、固定表示のヘッダーが重なっている -->
-  <div id="sticky-header" style="position:absolute;left:650px;top:0;width:320px;height:30px;z-index:20;background:rgba(0,0,0,.3)"></div>
-  <ul style="position:absolute;left:650px;top:0;margin:0;padding:0;list-style:none">
-    <li><article>
-      <div id="tl-player" role="group" style="position:relative;width:320px;height:180px;background:#000">
-        <video id="tl-video" muted playsinline style="position:absolute;inset:0;width:100%;height:100%;background:#354"></video>
-        <button id="tl-overlay" aria-hidden="true" tabindex="-1" style="position:absolute;inset:0;background:transparent;border:0" onclick="window.__videoToggles++"></button>
-        <div id="tl-seek" role="slider" aria-label="Seek" style="position:absolute;left:0;right:0;bottom:0;height:16px;background:#888"></div>
-      </div>
-    </article></li>
-  </ul>
+  <!--
+    タイムラインの列。実際の X と同じく、固定表示のヘッダーと投稿の一覧が同じ枠の中にある（ヘッダーは動画の上の一部に重なっている）
+  -->
+  <main id="timeline-column" style="position:absolute;left:650px;top:0;width:320px">
+    <div id="sticky-header" style="position:absolute;left:0;top:0;width:320px;height:30px;z-index:20;background:rgba(0,0,0,.3)"></div>
+    <ul style="margin:0;padding:0;list-style:none">
+      <li><article>
+        <div id="tl-player" role="group" style="position:relative;width:320px;height:180px;background:#000">
+          <video id="tl-video" muted playsinline style="position:absolute;inset:0;width:100%;height:100%;background:#354"></video>
+          <button id="tl-overlay" aria-hidden="true" tabindex="-1" style="position:absolute;inset:0;background:transparent;border:0" onclick="window.__videoToggles++"></button>
+          <div id="tl-seek" role="slider" aria-label="Seek" style="position:absolute;left:0;right:0;bottom:0;height:16px;background:#888"></div>
+        </div>
+      </article></li>
+      <li><article style="height:220px">次の投稿</article></li>
+    </ul>
+  </main>
   <button id="tl-fullscreen" style="position:absolute;left:980px;top:0" onclick="document.getElementById('tl-player').requestFullscreen()">全画面</button>
+  <!-- 返信の入力欄 -->
+  <input id="reply-input" style="position:absolute;left:1000px;top:120px;width:200px">
   <!-- ビューアの動画 -->
   <div data-base-ui-portal style="position:absolute;left:660px;top:220px;width:480px;height:340px">
     <div role="dialog" data-slot="xds-modal-surface" aria-label="Media viewer" style="position:relative;width:480px;height:340px;background:#000">

@@ -53,6 +53,8 @@ loadHintState();
 window.addEventListener('wheel', function (event) {
     lastPointer = { target: event.target, clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey };
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    // ホイールだけで拡大するのは、X のビューアの中と全画面表示中だけ。それ以外の普通のスクロールでは、動画を探さずに抜ける
+    if (!event.shiftKey && !document.fullscreenElement && !event.target.closest(viewerSelector)) return;
 
     const video = videoUnder(event);
     if (!video) return;
@@ -87,6 +89,8 @@ window.addEventListener('pointermove', function (event) {
     lastPointer = { target: event.target, clientX: event.clientX, clientY: event.clientY, shiftKey: event.shiftKey };
     updateVideoCursor();
     watchHint();
+    // ウィンドウの外でボタンを離すと pointerup が届かないので、ボタンが押されていなければドラッグを終える
+    if (videoDrag && event.buttons === 0) endVideoDrag();
     if (!videoDrag || !isVideoZoomActive()) return;
 
     const dx = event.clientX - videoDrag.startX;
@@ -121,7 +125,8 @@ window.addEventListener('blur', function () {
 });
 
 window.addEventListener('keydown', function (event) {
-    if (!videoZoom) return;
+    // 文字を入力する場所でのキー（返信の入力欄で Esc を押したときなど）は、X やブラウザのままにする
+    if (!videoZoom || isEditable(event.target)) return;
     if (event.key === 'Escape' && isVideoZoomActive()) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -137,7 +142,8 @@ document.addEventListener('fullscreenchange', resetVideoZoom);
 document.addEventListener('fullscreenchange', hideHint);
 
 // マウスの下にある動画を、イベントの対象（映像の上に重なった X の操作部品など）から近い順に探す
-// 投稿・ビューアの外までは探さない（上に重なったヘッダーなどの上で、下の動画を拡大しないように）
+// 上に重なったヘッダーなどの上では、下の動画を対象にしない。そのため、動画が見つかった枠（イベントの対象と動画の両方を含む要素）が
+// 動画とほぼ同じ大きさ（＝プレイヤーそのもの）のときだけ対象にする。投稿・ビューアの外までは探さない
 function videoUnder(event) {
     for (let element = event.target; element && element.querySelectorAll && element !== document.body; element = element.parentElement) {
         const videos = element.localName === 'video' ? [element] : element.querySelectorAll('video');
@@ -146,12 +152,21 @@ function videoUnder(event) {
 
             const rect = videoZoom && videoZoom.video === video ? unzoomedRect(videoZoom) : video.getBoundingClientRect();
             if (event.clientX >= rect.left && event.clientX <= rect.left + rect.width && event.clientY >= rect.top && event.clientY <= rect.top + rect.height) {
-                return video;
+                return element === video || isPlayerSized(element.getBoundingClientRect(), rect) ? video : null;
             }
         }
         if (element.matches('article, [role="dialog"], #layers')) break;
     }
     return null;
+}
+
+// 枠が、動画とほぼ同じ大きさか（操作部品の分などで、縦横とも 1.5 倍までは許す）
+function isPlayerSized(frame, video) {
+    return frame.width <= video.width * 1.5 && frame.height <= video.height * 1.5;
+}
+
+function isEditable(element) {
+    return Boolean(element && (element.isContentEditable || (element.closest && element.closest('input, textarea, select'))));
 }
 
 // X のビューアの中の動画か（ビューア内の返信など、投稿の中の動画は除く）
@@ -405,20 +420,31 @@ function updateVideoCursor() {
 
 // ヒントの状態を、拡張の保存領域から読み込む
 // 保存領域が使えないとき（テストのページなど）は、このページの中だけで数える
+// 拡張が更新されると、開いたままのタブに残った古いコードからは保存領域が使えず、呼ぶとエラーになる
+// （Chrome の「Extension context invalidated」）。ヒントのために動画の拡大が止まらないよう、エラーは無視する
 function loadHintState() {
     const storage = hintStorage();
     if (!storage) {
         hintState = { count: 0, used: false };
         return;
     }
-    storage.get('videoHint', (items) => {
-        hintState = (items && items.videoHint) || { count: 0, used: false };
-    });
+    try {
+        storage.get('videoHint', (items) => {
+            hintState = (items && items.videoHint) || { count: 0, used: false };
+        });
+    } catch {
+        hintState = { count: 0, used: false };
+    }
 }
 
 function saveHintState() {
     const storage = hintStorage();
-    if (storage) storage.set({ videoHint: hintState });
+    if (!storage) return;
+    try {
+        storage.set({ videoHint: hintState });
+    } catch {
+        // 保存できなくても、このページの中では覚えている
+    }
 }
 
 function hintStorage() {

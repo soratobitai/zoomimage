@@ -277,6 +277,8 @@ async function check(browserName, port) {
     await checkTimelineVideo(page, expect, results);
     await checkVideoCursor(page, expect);
     await checkMinimap(page, expect);
+    // ページを読み込み直すので最後に確かめる
+    await checkStorageBroken(page, expect);
   } finally {
     await browser.close();
   }
@@ -464,6 +466,28 @@ async function checkTimelineVideo(page, expect, results) {
   await page.keyboard.press('ArrowRight');
   await sleep(100);
   expect('タイムラインの動画：矢印キー（X の早送り・巻き戻し）では拡大を戻さない', (await state('tl-video')).scale !== 'none');
+  // 返信の入力欄などで押した Esc は、拡大を戻さずに、そのまま X に届ける
+  const escapes = await page.evaluate(() => window.__escapes);
+  await page.focus('#reply-input');
+  await page.keyboard.press('Escape');
+  await sleep(100);
+  expect('タイムラインの動画：入力欄で押した Esc は、拡大を戻さずにそのまま X に届ける', (await state('tl-video')).scale !== 'none' && (await page.evaluate(() => window.__escapes)) === escapes + 1);
+  await page.$eval('#reply-input', (el) => el.blur());
+
+  // ウィンドウの外でボタンを離して、pointerup が届かなかったとき（拡大した状態から確かめる）
+  await wheel(point.x, point.y, { deltaY: -100, shift: true });
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.x + 10, point.y + 10, { steps: 3 });
+  const dragged = await state('tl-video');
+  await page.$eval('#tl-overlay', (el, p) => {
+    for (const d of [30, 60]) el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: p.x + d, clientY: p.y + d, buttons: 0 }));
+  }, point);
+  await sleep(100);
+  const released = await state('tl-video');
+  await page.mouse.up();
+  expect('タイムラインの動画：ボタンを押していないのにマウスが動いたら、ドラッグを終える（ウィンドウの外で離したとき）', dragged.scale !== 'none' && released.left === dragged.left && released.top === dragged.top, `${JSON.stringify(dragged)} → ${released.left},${released.top}`);
+
   await page.keyboard.press('Escape');
   await sleep(100);
   expect('タイムラインの動画：Esc で元に戻す', (await state('tl-video')).scale === 'none');
@@ -505,6 +529,13 @@ async function checkVideoCursor(page, expect) {
   const seek = await page.$eval('#tl-seek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
   const settle = () => sleep(150);
 
+  const header = await page.$eval('#sticky-header', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.move(header.x, header.y);
+  await page.keyboard.down('Shift');
+  await settle();
+  expect('カーソル：動画の上に重なったヘッダーの上では、Shift を押しても虫眼鏡にしない', (await cursor('sticky-header')) !== 'zoom-in', await cursor('sticky-header'));
+  await page.keyboard.up('Shift');
+
   await page.mouse.move(box.x, box.y);
   await settle();
   expect('カーソル：Shift を押していないときは変えない', (await cursor('tl-overlay')) !== 'zoom-in', await cursor('tl-overlay'));
@@ -536,6 +567,23 @@ async function checkVideoCursor(page, expect) {
   await page.keyboard.press('Escape');
   await settle();
   expect('カーソル：元に戻したら、つかむ手をやめる', (await cursor('tl-overlay')) !== 'grab' && (await cursor('tl-overlay')) !== 'zoom-in', await cursor('tl-overlay'));
+}
+
+// 拡張が更新されて、開いたままのタブの古いコードから保存領域が使えなくなったとき（呼ぶとエラーになる）
+// 一度も拡大していない状態から、最初のホイール 1 回（「使った」と保存する）で拡大できるかを確かめる
+async function checkStorageBroken(page, expect) {
+  await page.reload();
+  await sleep(800);
+  await page.evaluate(() => { window.__storageBroken = true; });
+  const point = await page.$eval('#tl-video', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; });
+  await page.mouse.move(point.x, point.y);
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel({ deltaY: -100 });
+  await page.keyboard.up('Shift');
+  await sleep(200);
+  const scale = await page.$eval('#tl-video', (v) => getComputedStyle(v).scale);
+  expect('保存領域が使えなくなっても（拡張の更新のあと）、最初のホイールから動画を拡大できる', parseFloat(scale) > 1.1, scale);
+  await page.keyboard.press('Escape');
 }
 
 // 動画の拡大中のミニマップ（タイムラインの動画には、赤一色の映像が流れている）
