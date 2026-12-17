@@ -3,7 +3,7 @@
 // 共通の manifest（extension/manifest.json、Chrome 用の MV3）には Firefox だけの項目を書かない（Chrome で「認識できないキー」の警告が出るため）。
 // ここで extension/ をコピーし、そのコピーの manifest を Firefox 用に書き換える。
 //   - MV2 にする（MV3 にすると、既存の利用者でサイトへのアクセス権限が外れるおそれがある。Firefox は MV2 を廃止する予定もない）
-//   - ダウンロードで画像を取得する pbs.twimg.com への権限
+//   - ダウンロードで画像を取得する pbs.twimg.com への権限（共通の manifest の permissions に足す）
 //   - 拡張の ID（ストアが付けたもの。変えると別の拡張として扱われ、更新できなくなる）
 //   - データ収集の申告（この拡張はデータを集めないので none）
 //
@@ -31,9 +31,9 @@ const GECKO = {
   id: '{03b385b9-8afe-469a-8657-1146a2f5de1f}',
   data_collection_permissions: { required: ['none'] },
 };
-const PERMISSIONS = ['https://pbs.twimg.com/media/*'];
+const HOST_PERMISSIONS = ['https://pbs.twimg.com/media/*'];
 // MV2 にそのまま持っていけない項目（使い始めたら、firefoxManifest に変換を足す）
-const MV3_ONLY = ['action', 'background', 'host_permissions', 'permissions', 'web_accessible_resources'];
+const MV3_ONLY = ['action', 'background', 'host_permissions', 'web_accessible_resources'];
 
 // web-ext を実行する。失敗したら止める
 function webExt(args) {
@@ -46,7 +46,9 @@ function firefoxManifest() {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXTENSION, 'manifest.json'), 'utf8'));
   const unsupported = MV3_ONLY.filter((key) => key in manifest);
   if (unsupported.length) throw new Error(`Firefox 用（MV2）への変換に未対応の項目があります: ${unsupported.join(', ')}`);
-  return { ...manifest, manifest_version: 2, permissions: PERMISSIONS, browser_specific_settings: { gecko: GECKO } };
+  // MV2 では、サイトへの権限も permissions に書く
+  const permissions = [...(manifest.permissions || []), ...HOST_PERMISSIONS];
+  return { ...manifest, manifest_version: 2, permissions, browser_specific_settings: { gecko: GECKO } };
 }
 
 // extension/ を dir にコピーし、manifest を Firefox 用に書き換える

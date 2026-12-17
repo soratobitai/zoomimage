@@ -270,10 +270,350 @@ async function check(browserName, port) {
     expect('タイムラインの画像（リンクが重なっている）では開かない', !(await isOpen()));
     await clickCenter('reply');
     expect('リンクの中の画像では開かない', !(await isOpen()));
+
+    // ヒントは、動画を一度も拡大していないうちに確かめる（拡大すると出なくなる）
+    await checkHint(page, expect);
+    await checkVideo(page, expect);
+    await checkTimelineVideo(page, expect, results);
+    await checkVideoCursor(page, expect);
+    await checkMinimap(page, expect);
   } finally {
     await browser.close();
   }
   return results;
+}
+
+// 動画の使い方のヒント（動画の上にマウスを 1 秒置くと出す。3 回まで、拡大したらもう出さない）
+async function checkHint(page, expect) {
+  const hint = () => page.evaluate(() => document.querySelector('.zoomimage-hint')?.textContent || null);
+  const saved = () => page.evaluate(() => window.__storage.videoHint || null);
+  const center = (selector) => page.$eval(selector, (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; });
+  const timeline = await center('#tl-video');
+  const viewer = await center('#video');
+  // 動画のない所（下の空いている所）
+  const leave = async () => {
+    await page.mouse.move(600, 760, { steps: 3 });
+    await sleep(400);
+  };
+  const rest = async (point) => {
+    await page.mouse.move(point.x, point.y, { steps: 3 });
+    await sleep(1400);
+  };
+
+  await page.mouse.move(timeline.x, timeline.y, { steps: 3 });
+  await sleep(300);
+  expect('ヒント：動画の上にマウスを置いてすぐには出さない', (await hint()) === null);
+  await sleep(1100);
+  const text = await hint();
+  expect('ヒント：動画の上にマウスを 1 秒置くと、Shift＋ホイールの使い方を出し、回数を覚える', Boolean(text?.includes('Shift')) && (await saved())?.count === 1, `${text} / ${JSON.stringify(await saved())}`);
+  await leave();
+  expect('ヒント：マウスが動画から離れたら消す', (await hint()) === null);
+
+  await rest(viewer);
+  await leave();
+  await rest(timeline);
+  await leave();
+  await rest(timeline);
+  expect('ヒント：3 回出したら、もう出さない', (await hint()) === null && (await saved())?.count === 3, JSON.stringify(await saved()));
+  await leave();
+
+  await page.mouse.move(timeline.x, timeline.y);
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel({ deltaY: -100 });
+  await page.keyboard.up('Shift');
+  await sleep(200);
+  expect('ヒント：動画を拡大したら、使ったことを覚える（もう出さない）', (await saved())?.used === true, JSON.stringify(await saved()));
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  await leave();
+}
+
+// 動画の拡大（ビューアの中の動画を、その場で拡大する）
+async function checkVideo(page, expect) {
+  const video = () => page.$eval('#video', (v) => {
+    const r = v.getBoundingClientRect();
+    const style = getComputedStyle(v);
+    return { scale: style.scale, translate: style.translate, left: r.left, top: r.top, width: r.width, height: r.height, overflow: v.parentElement.style.overflow };
+  });
+  const counts = () => page.evaluate(() => ({ wheels: window.__wheels, escapes: window.__escapes, toggles: window.__videoToggles }));
+  const wheel = async (x, y, deltaY, times = 1, deltaX = 0) => {
+    await page.mouse.move(x, y);
+    for (let i = 0; i < times; i++) {
+      await page.mouse.wheel({ deltaX, deltaY });
+      await sleep(50);
+    }
+    await sleep(200);
+  };
+  const drag = async (from, to) => {
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 5; i++) await page.mouse.move(from.x + (to.x - from.x) * i / 5, from.y + (to.y - from.y) * i / 5);
+    await page.mouse.up();
+    await sleep(200);
+  };
+  // translate の値（縦が 0 のときは「0px」のように 1 つだけになる）
+  const translate = (v) => {
+    const [x = '0', y = '0'] = v.translate === 'none' ? [] : v.translate.split(' ');
+    return [parseFloat(x), parseFloat(y)];
+  };
+
+  // 動画の枠（480×270）の、左から 1/4・上から 1/3 の点
+  const before = await video();
+  const point = { x: before.left + before.width / 4, y: before.top + before.height / 3 };
+
+  let start = await counts();
+  await wheel(point.x, point.y, -100, 3);
+  let v = await video();
+  const anchored = Math.abs((point.x - v.left) / v.width - 0.25) < 0.01 && Math.abs((point.y - v.top) / v.height - 1 / 3) < 0.01;
+  expect('動画：ホイールで、カーソルの位置を中心に拡大する', parseFloat(v.scale) > 1.5 && anchored && (await counts()).wheels === start.wheels, JSON.stringify(v));
+  expect('動画：拡大した映像は、プレイヤーの枠からはみ出さない（枠の overflow を hidden にする）', v.overflow === 'hidden', v.overflow);
+
+  // ドラッグで見る位置を動かす（ドラッグのあとのクリックでは、再生・一時停止しない）
+  start = await counts();
+  const [x0, y0] = translate(v);
+  await drag(point, { x: point.x + 40, y: point.y + 30 });
+  v = await video();
+  const [x1, y1] = translate(v);
+  expect('動画：拡大中はドラッグで見る位置を動かす', Math.round(x1 - x0) === 40 && Math.round(y1 - y0) === 30, `${x0},${y0} → ${x1},${y1}`);
+  expect('動画：ドラッグのあとのクリックでは、再生・一時停止しない', (await counts()).toggles === start.toggles, JSON.stringify(await counts()));
+
+  await page.mouse.click(point.x, point.y);
+  await sleep(200);
+  expect('動画：拡大中も、動かさずにクリックすれば再生・一時停止する', (await counts()).toggles === start.toggles + 1 && (await video()).translate === v.translate, JSON.stringify(await counts()));
+
+  const seek = await page.$eval('#video-seek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await drag(seek, { x: seek.x + 80, y: seek.y });
+  expect('動画：シークバーなどの操作部品の上ではドラッグしない', (await video()).translate === v.translate, (await video()).translate);
+
+  // 右下いっぱいまでドラッグする（画面の外へは動かせないので、画面の右下の端まで）
+  await drag(point, { x: 1270, y: 790 });
+  const [x2, y2] = translate(await video());
+  expect('動画：映像が枠を埋めたままの範囲までしか動かない', x2 === 0 && y2 === 0, `${x2},${y2}`);
+
+  // Esc で元に戻す（このときの Esc は X まで届けない。拡大していないときの Esc は届ける）
+  start = await counts();
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  v = await video();
+  expect('動画：Esc で元に戻し、その Esc では X のビューアを閉じない', v.scale === 'none' && v.translate === 'none' && v.overflow === '' && (await counts()).escapes === start.escapes, JSON.stringify({ ...v, ...(await counts()) }));
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  expect('動画：拡大していないときの Esc は、そのまま X に届ける', (await counts()).escapes === start.escapes + 1);
+
+  // 縮小しきったら元に戻り、それ以上のホイールは X に届ける
+  await wheel(point.x, point.y, -100, 2);
+  start = await counts();
+  await wheel(point.x, point.y, 100, 6);
+  v = await video();
+  expect('動画：縮小しきったら元に戻り、それ以上のホイールはそのまま X に届ける', v.scale === 'none' && v.overflow === '' && (await counts()).wheels > start.wheels, JSON.stringify({ ...v, ...(await counts()) }));
+
+  start = await counts();
+  await wheel(point.x, point.y, 0, 1, -100);
+  expect('動画：横向きのホイール（画像の切り替え）では拡大せず、そのまま X に届ける', (await video()).scale === 'none' && (await counts()).wheels === start.wheels + 1);
+
+  const reply = await page.$eval('#reply-video', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  start = await counts();
+  await wheel(reply.x, reply.y, -100);
+  expect('動画：ビューア内の返信（投稿）の動画は拡大しない', (await page.$eval('#reply-video', (el) => getComputedStyle(el).scale)) === 'none' && (await counts()).wheels === start.wheels + 1);
+}
+
+// タイムラインの動画（Shift+ホイールで拡大する。全画面表示中はホイールだけで拡大する）
+async function checkTimelineVideo(page, expect, results) {
+  const state = (id) => page.$eval(`#${id}`, (v) => {
+    const r = v.getBoundingClientRect();
+    return { scale: getComputedStyle(v).scale, left: r.left, top: r.top, width: r.width, height: r.height };
+  });
+  const counts = () => page.evaluate(() => ({ wheels: window.__wheels, toggles: window.__videoToggles }));
+  const wheel = async (x, y, { deltaX = 0, deltaY = 0, shift = false, times = 1 } = {}) => {
+    await page.mouse.move(x, y);
+    if (shift) await page.keyboard.down('Shift');
+    for (let i = 0; i < times; i++) {
+      await page.mouse.wheel({ deltaX, deltaY });
+      await sleep(50);
+    }
+    if (shift) await page.keyboard.up('Shift');
+    await sleep(200);
+  };
+  // カーソルの下の点が、拡大しても同じ割合の位置にあるか
+  const anchored = (v, point, rx, ry) => Math.abs((point.x - v.left) / v.width - rx) < 0.01 && Math.abs((point.y - v.top) / v.height - ry) < 0.01;
+
+  const before = await state('tl-video');
+  // 動画（320×180）の、左から 1/4・上から 1/2 の点（上に重なったヘッダーの下ではない所）
+  const point = { x: before.left + before.width / 4, y: before.top + before.height / 2 };
+
+  let start = await counts();
+  await wheel(point.x, point.y, { deltaY: -100 });
+  expect('タイムラインの動画：ホイールだけでは拡大せず、ページのスクロールのまま', (await state('tl-video')).scale === 'none' && (await counts()).wheels === start.wheels + 1);
+
+  start = await counts();
+  await wheel(point.x, point.y, { deltaY: -100, shift: true, times: 3 });
+  let v = await state('tl-video');
+  expect('タイムラインの動画：Shift+ホイールで、カーソルの位置を中心に拡大する', parseFloat(v.scale) > 1.5 && anchored(v, point, 0.25, 0.5) && (await counts()).wheels === start.wheels, JSON.stringify(v));
+
+  // ページがスクロールしても、続けて正しい位置で拡大できる
+  await page.evaluate(() => window.scrollTo(0, 40));
+  await sleep(200);
+  const scrolled = { x: point.x, y: point.y - 40 };
+  const ratio = await page.$eval('#tl-video', (el, p) => { const r = el.getBoundingClientRect(); return { x: (p.x - r.left) / r.width, y: (p.y - r.top) / r.height }; }, scrolled);
+  await wheel(scrolled.x, scrolled.y, { deltaY: -100, shift: true });
+  v = await state('tl-video');
+  expect('タイムラインの動画：ページをスクロールしたあとも、カーソルの位置を中心に拡大する', anchored(v, scrolled, ratio.x, ratio.y), `${JSON.stringify(ratio)} / ${JSON.stringify(v)}`);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(200);
+
+  await page.keyboard.press('ArrowRight');
+  await sleep(100);
+  expect('タイムラインの動画：矢印キー（X の早送り・巻き戻し）では拡大を戻さない', (await state('tl-video')).scale !== 'none');
+  await page.keyboard.press('Escape');
+  await sleep(100);
+  expect('タイムラインの動画：Esc で元に戻す', (await state('tl-video')).scale === 'none');
+
+  // Shift を押したホイールが横向き（deltaX）になるブラウザ
+  await wheel(point.x, point.y, { deltaX: -100, shift: true, times: 2 });
+  expect('タイムラインの動画：Shift+ホイールが横向きになっても拡大する', parseFloat((await state('tl-video')).scale) > 1.2);
+  await page.keyboard.press('Escape');
+  await sleep(100);
+
+  const header = await page.$eval('#sticky-header', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await wheel(header.x, header.y, { deltaY: -100, shift: true });
+  expect('タイムラインの動画：上に重なったヘッダーの上では、下の動画を拡大しない', (await state('tl-video')).scale === 'none');
+
+  // 全画面表示中は、ホイールだけで拡大する（ヘッドレスのブラウザで全画面にできないときは確かめない）
+  const fullscreenButton = await page.$eval('#tl-fullscreen', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.click(fullscreenButton.x, fullscreenButton.y);
+  await sleep(800);
+  if (await page.evaluate(() => document.fullscreenElement?.id === 'tl-player')) {
+    const full = await state('tl-video');
+    const center = { x: full.left + full.width / 2, y: full.top + full.height / 2 };
+    await wheel(center.x, center.y, { deltaY: -100, times: 2 });
+    v = await state('tl-video');
+    expect('全画面表示中の動画：ホイールだけで拡大する', parseFloat(v.scale) > 1.2 && anchored(v, center, 0.5, 0.5), JSON.stringify(v));
+    await sleep(300);
+    expect('全画面表示中の動画：ミニマップも全画面の中に出す', await page.evaluate(() => Boolean(document.fullscreenElement?.contains(document.querySelector('.zoomimage-minimap')))));
+    await page.evaluate(() => document.exitFullscreen());
+    await sleep(800);
+    expect('全画面表示をやめたら、元に戻す', (await state('tl-video')).scale === 'none');
+  } else {
+    results.push({ name: '全画面表示中の動画：ホイールだけで拡大する（ヘッドレスで全画面にできないため確かめていない）', ok: true, skipped: true });
+  }
+}
+
+// 動画の上のカーソルの形（映像の上に重なった X の操作部品のカーソルで確かめる）
+async function checkVideoCursor(page, expect) {
+  const cursor = (id) => page.$eval(`#${id}`, (el) => getComputedStyle(el).cursor);
+  const box = await page.$eval('#tl-video', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; });
+  const seek = await page.$eval('#tl-seek', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  const settle = () => sleep(150);
+
+  await page.mouse.move(box.x, box.y);
+  await settle();
+  expect('カーソル：Shift を押していないときは変えない', (await cursor('tl-overlay')) !== 'zoom-in', await cursor('tl-overlay'));
+  await page.keyboard.down('Shift');
+  await settle();
+  expect('カーソル：動画の上で Shift を押すと虫眼鏡になる', (await cursor('tl-overlay')) === 'zoom-in', await cursor('tl-overlay'));
+  await page.mouse.wheel({ deltaY: -100 });
+  await page.mouse.wheel({ deltaY: -100 });
+  await page.keyboard.up('Shift');
+  await settle();
+  expect('カーソル：拡大中の動画の上では、つかむ手になる', (await cursor('tl-overlay')) === 'grab', await cursor('tl-overlay'));
+
+  await page.mouse.down();
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await settle();
+  const dragging = await cursor('tl-overlay');
+  await page.mouse.up();
+  await settle();
+  expect('カーソル：ドラッグ中はつかんでいる手になり、離すとつかむ手に戻る', dragging === 'grabbing' && (await cursor('tl-overlay')) === 'grab', `${dragging} → ${await cursor('tl-overlay')}`);
+
+  await page.mouse.move(seek.x, seek.y);
+  await settle();
+  expect('カーソル：拡大中でも、シークバーなどの操作部品の上では変えない', (await cursor('tl-seek')) !== 'grab', await cursor('tl-seek'));
+  await page.mouse.move(1200, 700);
+  await settle();
+  expect('カーソル：動画の外では変えない', (await page.evaluate(() => document.documentElement.dataset.zoomimageCursor)) === undefined);
+
+  await page.mouse.move(box.x, box.y);
+  await page.keyboard.press('Escape');
+  await settle();
+  expect('カーソル：元に戻したら、つかむ手をやめる', (await cursor('tl-overlay')) !== 'grab' && (await cursor('tl-overlay')) !== 'zoom-in', await cursor('tl-overlay'));
+}
+
+// 動画の拡大中のミニマップ（タイムラインの動画には、赤一色の映像が流れている）
+async function checkMinimap(page, expect) {
+  const minimap = () => page.evaluate(() => {
+    const map = document.querySelector('.zoomimage-minimap');
+    if (!map) return null;
+    const player = document.getElementById('tl-player');
+    const video = document.getElementById('tl-video');
+    const m = map.getBoundingClientRect();
+    const p = player.getBoundingClientRect();
+    const view = map.querySelector('.zoomimage-minimap-view');
+    const style = getComputedStyle(video);
+    const [tx = '0', ty = '0'] = style.translate === 'none' ? [] : style.translate.split(' ');
+    const canvas = map.querySelector('canvas');
+    const pixel = [...canvas.getContext('2d').getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data];
+    return {
+      leftGap: Math.round(m.left - p.right), rightGap: Math.round(p.left - m.right), topGap: Math.round(m.top - p.top), width: Math.round(m.width),
+      overlaps: m.left < p.right && m.right > p.left && m.top < p.bottom && m.bottom > p.top, hidden: getComputedStyle(map).display === 'none',
+      label: map.querySelector('.zoomimage-minimap-scale').textContent, scale: parseFloat(style.scale), tx: parseFloat(tx), ty: parseFloat(ty),
+      view: { left: parseFloat(view.style.left), top: parseFloat(view.style.top), width: parseFloat(view.style.width) },
+      videoWidth: video.offsetWidth, videoHeight: video.offsetHeight, pointerEvents: getComputedStyle(map).pointerEvents,
+      faded: map.classList.contains('zoomimage-minimap-faded'), pixel,
+    };
+  });
+  const box = await page.$eval('#tl-video', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; });
+
+  await page.mouse.move(box.x, box.y);
+  expect('ミニマップ：拡大していないときは出さない', (await minimap()) === null);
+  await page.keyboard.down('Shift');
+  for (let i = 0; i < 4; i++) await page.mouse.wheel({ deltaY: -100 });
+  await page.keyboard.up('Shift');
+  await sleep(500);
+
+  let m = await minimap();
+  // プレイヤーは画面の上端にあるので、ミニマップの上端は画面の端から 8px の所になる
+  expect('ミニマップ：拡大中は、動画に重ならないようプレイヤーの右に出す', m && !m.overlaps && !m.hidden && m.leftGap === 8 && m.topGap === 8 && m.width >= 100 && m.width <= 204, JSON.stringify(m));
+  expect('ミニマップ：倍率を表示する', m?.label === `×${m?.scale.toFixed(1)}`, `${m?.label} / ${m?.scale}`);
+  const expectedLeft = (-m.tx / m.scale / m.videoWidth) * 100;
+  const expectedTop = (-m.ty / m.scale / m.videoHeight) * 100;
+  expect('ミニマップ：見ている範囲を枠で示す', Math.abs(m.view.left - expectedLeft) < 0.5 && Math.abs(m.view.top - expectedTop) < 0.5 && Math.abs(m.view.width - 100 / m.scale) < 0.5, `${JSON.stringify(m.view)} / 期待 ${expectedLeft.toFixed(1)}, ${expectedTop.toFixed(1)}, ${(100 / m.scale).toFixed(1)}`);
+  expect('ミニマップ：動画の今のフレームを描く', m.pixel[0] > 150 && m.pixel[1] < 80 && m.pixel[2] < 80, JSON.stringify(m.pixel));
+  expect('ミニマップ：マウスの操作は受け取らない', m.pointerEvents === 'none');
+
+  // ドラッグで見る位置を動かすと、枠も動く
+  await page.mouse.down();
+  await page.mouse.move(box.x + 30, box.y + 20, { steps: 5 });
+  await page.mouse.up();
+  await sleep(300);
+  const moved = await minimap();
+  expect('ミニマップ：見る位置を動かすと、枠も動く', moved.view.left < m.view.left && moved.view.top < m.view.top, `${JSON.stringify(m.view)} → ${JSON.stringify(moved.view)}`);
+
+  const mapCenter = await page.$eval('.zoomimage-minimap', (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.move(mapCenter.x, mapCenter.y);
+  await sleep(300);
+  expect('ミニマップ：マウスを上に置くと薄くなる', (await minimap()).faded);
+  const beneath = await page.evaluate((p) => Boolean(document.elementFromPoint(p.x, p.y)?.closest('.zoomimage-minimap')), mapCenter);
+  expect('ミニマップ：クリックは、ミニマップの下の要素に届く', !beneath);
+
+  // 画面の右に入りきらないときは、プレイヤーの左に出す
+  await page.setViewport({ width: 1000, height: 800 });
+  await sleep(300);
+  m = await minimap();
+  expect('ミニマップ：画面の右に入りきらないときは、プレイヤーの左に出す', m && !m.overlaps && m.rightGap === 8, JSON.stringify(m));
+  await page.setViewport({ width: 1280, height: 800 });
+  await sleep(300);
+
+  // プレイヤーがスクロールで画面の外に出たら隠す
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await sleep(300);
+  const offscreen = await minimap();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(300);
+  expect('ミニマップ：プレイヤーが画面の外に出たら隠し、戻ったらまた出す', offscreen?.hidden && !(await minimap()).hidden, JSON.stringify(offscreen));
+
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  expect('ミニマップ：元に戻したら消す', (await minimap()) === null);
 }
 
 const targets = process.argv[2] ? [process.argv[2]] : Object.keys(BROWSERS);
@@ -286,9 +626,10 @@ let failed = 0;
 try {
   for (const name of targets) {
     console.log(`■ ${name}`);
-    for (const { name: label, ok, detail } of await check(name, server.address().port)) {
+    // 「--」は、その環境では確かめられなかった項目
+    for (const { name: label, ok, skipped, detail } of await check(name, server.address().port)) {
       if (!ok) failed++;
-      console.log(`  ${ok ? 'OK  ' : 'NG  '}${label}${!ok && detail ? `（${detail}）` : ''}`);
+      console.log(`  ${skipped ? '--  ' : ok ? 'OK  ' : 'NG  '}${label}${!ok && detail ? `（${detail}）` : ''}`);
     }
   }
 } catch (e) {

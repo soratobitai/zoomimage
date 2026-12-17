@@ -7,3 +7,75 @@
 .pswp__button.zoomimage-download-failed .pswp__icn {
     fill: #f4212e;
 }
+
+/* 動画の拡大のカーソル（video.js が、マウスが動画の上にあるときだけ html 要素に付ける） */
+html[data-zoomimage-cursor="zoom-in"] * {
+    cursor: zoom-in !important;
+}
+html[data-zoomimage-cursor="grab"] * {
+    cursor: grab !important;
+}
+html[data-zoomimage-cursor="grabbing"] * {
+    cursor: grabbing !important;
+}
+
+/* 動画の拡大中のミニマップ（video.js が、動画に重ならないようプレイヤーの横に出す。位置と大きさは video.js が決める）
+   見るだけで、クリックは下の要素に届く。枠線の太さは video.js の minimapBorder と合わせる */
+.zoomimage-minimap {
+    position: absolute;
+    z-index: 2147483647;
+    box-sizing: content-box;
+    overflow: hidden;
+    pointer-events: none;
+    background: #000;
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-radius: 4px;
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
+    transition: opacity 0.2s;
+}
+.zoomimage-minimap canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+/* 見ている範囲の枠。枠の外は暗くする */
+.zoomimage-minimap-view {
+    position: absolute;
+    box-sizing: border-box;
+    border: 2px solid #fff;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+}
+/* 倍率 */
+.zoomimage-minimap-scale {
+    position: absolute;
+    right: 4px;
+    bottom: 2px;
+    color: #fff;
+    font: bold 12px/1.2 sans-serif;
+    text-shadow: 0 0 3px #000, 0 0 3px #000;
+}
+/* マウスがミニマップの上にあるときは薄くして、下にある X のボタンなどを見えるようにする */
+.zoomimage-minimap-faded {
+    opacity: 0.2;
+}
+
+/* 動画の使い方のヒント（video.js が、動画の上にマウスをしばらく置いたときに短く出す） */
+.zoomimage-hint {
+    position: fixed;
+    z-index: 2147483647;
+    pointer-events: none;
+    padding: 6px 12px;
+    border-radius: 9999px;
+    background: rgba(15, 20, 25, 0.92);
+    color: #fff;
+    font: 13px/1.4 sans-serif;
+    white-space: nowrap;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    animation: zoomimage-hint 3.5s ease forwards;
+}
+@keyframes zoomimage-hint {
+    0% { opacity: 0; }
+    8% { opacity: 1; }
+    85% { opacity: 1; }
+    100% { opacity: 0; }
+}

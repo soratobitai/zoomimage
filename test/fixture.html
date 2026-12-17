@@ -19,10 +19,25 @@
   window.__probes = [];
   const NativeImage = window.Image;
   window.Image = function (...args) { const img = new NativeImage(...args); window.__probes.push(img); return img; };
+  // ページ（X）まで届いたホイール・Esc と、動画の再生・一時停止（クリック）の回数を記録する
+  // （届いたホイールではページをスクロールさせない。位置がずれないように。スクロールはテストで scrollTo する）
+  window.__wheels = 0;
+  document.addEventListener('wheel', (event) => { window.__wheels++; event.preventDefault(); }, { passive: false });
+  window.__escapes = 0;
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') window.__escapes++; });
+  window.__videoToggles = 0;
+  // 拡張の保存領域（chrome.storage.local）の代わり。保存した中身をテストから見られるようにする
+  window.__storage = {};
+  (window.chrome ||= {}).storage = {
+    local: {
+      get: (key, callback) => callback({ [key]: window.__storage[key] }),
+      set: (items, callback) => { Object.assign(window.__storage, JSON.parse(JSON.stringify(items))); if (callback) callback(); },
+    },
+  };
 </script>
 <!-- EXTENSION_CSS -->
 </head>
-<body style="margin:0">
+<body style="margin:0;min-height:2000px">
   <!-- 新UIのタイムライン：画像の上に、ビューアを開くリンクが重なっている -->
   <article style="position:relative;width:300px;height:200px">
     <img id="timeline" src="https://pbs.twimg.com/media/TIMELINE?format=jpg&amp;name=small" style="width:300px;height:200px">
@@ -54,6 +69,51 @@
       </div>
     </div>
   </div>
+  <!--
+    新UI：動画のプレイヤー（div[role=group]）。X のプレイヤーは video を領域いっぱいに広げ、その上に X 独自の操作部品を重ねている
+    （ブラウザ標準の操作ボタンは使っていない）。映像の上には button[aria-hidden=true] が重なっていて、クリックすると再生・一時停止する
+    （2026-12 に開発者の環境で、ホイールの対象を調べて確かめた構造）
+  -->
+  <!-- タイムラインの動画（投稿の中）。上の一部に、固定表示のヘッダーが重なっている -->
+  <div id="sticky-header" style="position:absolute;left:650px;top:0;width:320px;height:30px;z-index:20;background:rgba(0,0,0,.3)"></div>
+  <ul style="position:absolute;left:650px;top:0;margin:0;padding:0;list-style:none">
+    <li><article>
+      <div id="tl-player" role="group" style="position:relative;width:320px;height:180px;background:#000">
+        <video id="tl-video" muted playsinline style="position:absolute;inset:0;width:100%;height:100%;background:#354"></video>
+        <button id="tl-overlay" aria-hidden="true" tabindex="-1" style="position:absolute;inset:0;background:transparent;border:0" onclick="window.__videoToggles++"></button>
+        <div id="tl-seek" role="slider" aria-label="Seek" style="position:absolute;left:0;right:0;bottom:0;height:16px;background:#888"></div>
+      </div>
+    </article></li>
+  </ul>
+  <button id="tl-fullscreen" style="position:absolute;left:980px;top:0" onclick="document.getElementById('tl-player').requestFullscreen()">全画面</button>
+  <!-- ビューアの動画 -->
+  <div data-base-ui-portal style="position:absolute;left:660px;top:220px;width:480px;height:340px">
+    <div role="dialog" data-slot="xds-modal-surface" aria-label="Media viewer" style="position:relative;width:480px;height:340px;background:#000">
+      <div id="video-frame" role="group" style="position:absolute;left:0;top:0;width:480px;height:270px">
+        <video id="video" muted playsinline style="position:absolute;inset:0;width:100%;height:100%;background:#345"></video>
+        <button id="video-overlay" aria-hidden="true" tabindex="-1" style="position:absolute;inset:0;background:transparent;border:0" onclick="window.__videoToggles++"></button>
+        <div id="video-seek" role="slider" aria-label="Seek" style="position:absolute;left:0;right:0;bottom:0;height:20px;background:#888"></div>
+      </div>
+      <!-- ビューア内の返信の動画 -->
+      <article style="position:absolute;left:0;top:280px;width:480px;height:60px">
+        <video id="reply-video" muted style="width:100px;height:56px;background:#543"></video>
+      </article>
+    </div>
+  </div>
+  <script>
+    // タイムラインの動画に、赤一色の映像を流す（ミニマップに今のフレームが描かれるかを確かめるため）
+    (() => {
+      const source = document.createElement('canvas');
+      source.width = 320;
+      source.height = 180;
+      const context = source.getContext('2d');
+      const paint = () => { context.fillStyle = '#d22'; context.fillRect(0, 0, 320, 180); requestAnimationFrame(paint); };
+      paint();
+      const video = document.getElementById('tl-video');
+      video.srcObject = source.captureStream(30);
+      video.play().catch(() => {});
+    })();
+  </script>
 <!-- EXTENSION_JS -->
 </body>
 </html>
